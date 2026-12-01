@@ -11,6 +11,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 
+# Lee los argumentos de consola (IPs, DNS, carpeta de salida y dias de validez)
 def parse_args():
     parser = argparse.ArgumentParser(
         description="Genera server.crt y server.key autofirmados para Water Management"
@@ -41,14 +42,16 @@ def parse_args():
     return parser.parse_args()
 
 
+# Monta la lista SAN (IPs y DNS validos para el certificado) sin duplicados
 def build_san_entries(extra_ips, extra_dns):
-    # Evita duplicados manteniendo el orden, siempre incluye direcciones locales y de Docker
+    # Siempre metemos local y nombres de servicios Docker ademas de las IPs de AWS
     raw_ips = ["127.0.0.1"] + list(extra_ips)
     raw_dns = ["localhost", "wm_registry", "wm_central"] + list(extra_dns)
 
     entries = []
     seen_ips = set()
     for ip_str in raw_ips:
+        # Convierte el texto a objeto IP y falla si esta mal escrita
         ip_obj = ipaddress.ip_address(ip_str)
         if ip_obj not in seen_ips:
             seen_ips.add(ip_obj)
@@ -64,6 +67,7 @@ def build_san_entries(extra_ips, extra_dns):
     return entries
 
 
+# Genera el par de claves RSA y el certificado autofirmado X.509v3 y los guarda en disco
 def generate_self_signed_cert(extra_ips, extra_dns, out_dir, days):
     # Par de claves RSA de 2048 bits (cifrado asimetrico para el handshake TLS)
     private_key = rsa.generate_private_key(
@@ -92,8 +96,11 @@ def generate_self_signed_cert(extra_ips, extra_dns, out_dir, days):
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - datetime.timedelta(minutes=5))
         .not_valid_after(now + datetime.timedelta(days=days))
+        # SAN: OpenSSL 3 mira aqui si la IP o DNS coincide con el servidor (ignora CN)
         .add_extension(x509.SubjectAlternativeName(san_entries), critical=False)
+        # Como es autofirmado y el cliente lo usa como raiz de confianza, OpenSSL 3 exige ca=True
         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        # Permisos de la clave: firmar el handshake TLS y autofirmar el certificado
         .add_extension(
             x509.KeyUsage(
                 digital_signature=True,
@@ -108,10 +115,12 @@ def generate_self_signed_cert(extra_ips, extra_dns, out_dir, days):
             ),
             critical=True,
         )
+        # Indica que este certificado sirve para autenticar un servidor TLS
         .add_extension(
             x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),
             critical=False,
         )
+        # Identificadores de clave del sujeto y del emisor (aqui coinciden)
         .add_extension(
             x509.SubjectKeyIdentifier.from_public_key(public_key),
             critical=False,
@@ -120,6 +129,7 @@ def generate_self_signed_cert(extra_ips, extra_dns, out_dir, days):
             x509.AuthorityKeyIdentifier.from_issuer_public_key(public_key),
             critical=False,
         )
+        # Firma el certificado con nuestra propia clave privada usando SHA-256
         .sign(private_key, hashes.SHA256())
     )
 
@@ -127,9 +137,11 @@ def generate_self_signed_cert(extra_ips, extra_dns, out_dir, days):
     cert_path = os.path.join(out_dir, "server.crt")
     key_path = os.path.join(out_dir, "server.key")
 
+    # Certificado publico en formato PEM (este si se copia a los clientes)
     with open(cert_path, "wb") as cert_file:
         cert_file.write(cert.public_bytes(serialization.Encoding.PEM))
 
+    # Clave privada en PEM sin contraseña para que Gunicorn arranque en automatico
     with open(key_path, "wb") as key_file:
         key_file.write(
             private_key.private_bytes(
