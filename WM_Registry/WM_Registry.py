@@ -177,7 +177,7 @@ def delete_station(ws_id):
             return error_resp
 
         conn.execute("DELETE FROM stations WHERE id = ?", (ws_id,))
-        conn.execute("DELETE FROM station_weather WHERE ws_id = ?", (ws_id,))
+        conn.execute("DELETE FROM alertas_clima WHERE ws_id = ?", (ws_id,))
         database.write_audit_log(
             conn,
             ws_id,

@@ -36,10 +36,11 @@ app = Flask(__name__)
 
 def get_db():
     # Una conexion por peticion. SQLite no admite compartir una conexion entre hilos
+    # WAL ya queda activo en el fichero .db tras init_db(); aqui solo fijamos busy_timeout
     if "db" not in g:
-        g.db = sqlite3.connect(DB_FILE, timeout=5)
+        g.db = sqlite3.connect(DB_FILE, timeout=5.0)
         g.db.row_factory = sqlite3.Row
-        g.db.execute("PRAGMA journal_mode=WAL;")
+        g.db.execute("PRAGMA busy_timeout=5000;")
     return g.db
 
 
@@ -51,20 +52,30 @@ def close_db(_exc):
 
 
 def init_db():
-    # Esta API solo crea su propia tabla. Las de la Central (stations, riegos...) las crea la Central
-    conn = sqlite3.connect(DB_FILE)
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS alertas_clima (
-            ws_id TEXT PRIMARY KEY,
-            ciudad TEXT NOT NULL,
-            motivo TEXT NOT NULL,
-            temp REAL NOT NULL,
-            ts INTEGER NOT NULL
-        )
-    """)
-    conn.commit()
-    conn.close()
+    # Activa WAL una sola vez y crea su tabla (reintenta brevemente si otro contenedor arranca a la vez)
+    last_error = None
+    for _ in range(5):
+        conn = sqlite3.connect(DB_FILE, timeout=5.0)
+        try:
+            conn.execute("PRAGMA busy_timeout=5000;")
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS alertas_clima (
+                    ws_id TEXT PRIMARY KEY,
+                    ciudad TEXT NOT NULL,
+                    motivo TEXT NOT NULL,
+                    temp REAL NOT NULL,
+                    ts INTEGER NOT NULL
+                )
+            """)
+            conn.commit()
+            return
+        except sqlite3.OperationalError as exc:
+            last_error = exc
+            time.sleep(0.2)
+        finally:
+            conn.close()
+    raise last_error
 
 
 @app.errorhandler(sqlite3.OperationalError)

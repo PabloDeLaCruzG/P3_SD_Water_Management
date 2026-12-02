@@ -53,15 +53,14 @@ def init_db():
                 if col_name not in existing_cols:
                     conn.execute(alter_sql)
 
-            # Estado meteorologico por estacion (lo rellena API_Central con datos de WM_W)
+            # Alertas meteorologicas por estacion (la rellena API_Central con datos de WM_W)
             conn.execute("""
-                CREATE TABLE IF NOT EXISTS station_weather (
+                CREATE TABLE IF NOT EXISTS alertas_clima (
                     ws_id TEXT PRIMARY KEY,
-                    city TEXT NOT NULL,
-                    temp_c REAL,
-                    condition TEXT,
-                    alert_active INTEGER NOT NULL DEFAULT 0,
-                    updated_ts INTEGER NOT NULL
+                    ciudad TEXT NOT NULL,
+                    motivo TEXT NOT NULL,
+                    temp REAL NOT NULL,
+                    ts INTEGER NOT NULL
                 )
             """)
 
