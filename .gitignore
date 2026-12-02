@@ -10,3 +10,6 @@ servicios_*
 
 certs/*.key
 .token_*
+
+.env
+ciudades.txt
