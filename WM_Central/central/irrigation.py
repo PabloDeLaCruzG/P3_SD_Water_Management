@@ -20,6 +20,7 @@
 import time
 
 from WM_Central.central import config
+from WM_Central.central import database
 from WM_Central.central import kafka_utils
 
 ##################################################################
@@ -66,6 +67,18 @@ def handle_irrigation_request(msg, db):
     if row[0] != "ACTIVADA":
         # En cualquier otro estado no se puede regar
         kafka_utils.notify(reply, request_id, ws_id, "DENEGADA", f"Estacion no disponible ({row[0]})")
+        return
+
+    # Doble comprobacion por si hay una alerta climatica activa en BD
+    weather_alert = db.execute(
+        "SELECT motivo, ciudad FROM alertas_clima WHERE ws_id = ?",
+        (ws_id,)
+    ).fetchone()
+    if weather_alert:
+        kafka_utils.notify(
+            reply, request_id, ws_id, "DENEGADA",
+            f"Alerta climatica activa ({weather_alert[0]} en {weather_alert[1]})"
+        )
         return
 
 
@@ -217,10 +230,34 @@ def close_running_irrigation(db, request_id, ws_id, requester, new_state, end_re
         db.commit()
         return False
 
-    # La estacion vuelve a estar disponible, pero solo si seguia REGANDO
-    db.execute("UPDATE stations SET status = 'ACTIVADA' WHERE id = ? AND status = 'REGANDO'", (ws_id,))
+    # Si durante el riego entro una alerta climatica, al terminar pasa a FUERA_DE_SERVICIO en vez de ACTIVADA
+    weather_alert = db.execute(
+        "SELECT motivo, ciudad FROM alertas_clima WHERE ws_id = ?",
+        (ws_id,)
+    ).fetchone()
+    if weather_alert:
+        db.execute(
+            "UPDATE stations SET status = 'FUERA_DE_SERVICIO', block_reason = 'CLIMA' "
+            "WHERE id = ? AND status = 'REGANDO'",
+            (ws_id,)
+        )
+        database.write_audit_log(
+            db,
+            ws_id,
+            "CENTRAL",
+            "WEATHER_BLOCK_AFTER_IRRIGATION",
+            f"Riego {request_id} cerrado; pasa a FUERA_DE_SERVICIO por {weather_alert[0]} en {weather_alert[1]}"
+        )
+    else:
+        # La estacion vuelve a estar disponible, pero solo si seguia REGANDO
+        db.execute("UPDATE stations SET status = 'ACTIVADA' WHERE id = ? AND status = 'REGANDO'", (ws_id,))
+
     db.execute("DELETE FROM telemetry_latest WHERE ws_id = ?", (ws_id,))
     db.commit()
+
+    if weather_alert and kafka_utils.producer is not None:
+        kafka_utils.publish_json(f"wm.ws.{ws_id}", "BLOQUEAR", {})
+        print(f"[CLIMA] {ws_id}: riego {request_id} terminado -> pasa a FUERA_DE_SERVICIO ({weather_alert[0]})")
 
     print(f"[RIEGO] {request_id} {new_state.lower()} en {ws_id} ({end_reason}): {volume_l} L en {duration_s}s")
 

@@ -32,17 +32,31 @@ def handle_register(conn, args, db):
     print(f"Station connected -> ID: {station_id}, Location: {location}")
 
     if station_id and location:
+        # Si ya hay una alerta climatica activa para esta estacion, entra bloqueada por clima
+        has_weather_alert = db.execute(
+            "SELECT 1 FROM alertas_clima WHERE ws_id = ?",
+            (station_id,)
+        ).fetchone() is not None
+        initial_status = "FUERA_DE_SERVICIO" if has_weather_alert else "ACTIVADA"
+        initial_reason = "CLIMA" if has_weather_alert else None
+
         # Alta, o actualizacion si la estacion ya existia
         db.execute(
             """
-            INSERT INTO stations (id, ubicacion, status)
-            VALUES (?, ?, 'ACTIVADA')
+            INSERT INTO stations (id, ubicacion, status, block_reason)
+            VALUES (?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 ubicacion = excluded.ubicacion,
-                status = CASE WHEN stations.status = 'FUERA_DE_SERVICIO'
-                              THEN 'FUERA_DE_SERVICIO' ELSE 'ACTIVADA' END
+                status = CASE
+                    WHEN stations.status = 'FUERA_DE_SERVICIO' THEN 'FUERA_DE_SERVICIO'
+                    ELSE excluded.status
+                END,
+                block_reason = CASE
+                    WHEN stations.status = 'FUERA_DE_SERVICIO' THEN stations.block_reason
+                    ELSE excluded.block_reason
+                END
             """,
-            (station_id, location)
+            (station_id, location, initial_status, initial_reason)
         )
         db.commit()
         conn.send("STATUS#OK#Estacion registrada correctamente".encode(config.FORMAT))

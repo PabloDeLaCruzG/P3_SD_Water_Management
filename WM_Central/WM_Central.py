@@ -7,6 +7,7 @@ import argparse
  
 from WM_Central.central import panel
 from WM_Central.central import stations_feed
+from WM_Central.central import internal_api
 from WM_Central.central import database
 from WM_Central.central import kafka_utils
 from WM_Central.central import kafka_consumer
@@ -42,6 +43,7 @@ if __name__ == "__main__":
 
     threading.Thread(target=panel.run_panel, daemon=True).start()
     threading.Thread(target=stations_feed.run_feed, daemon=True).start()
+    threading.Thread(target=internal_api.run_internal_api, daemon=True).start()
     
     # Kafka: productor y hilo consumidor en segundo plano
     kafka_utils.init_producer(args.broker)

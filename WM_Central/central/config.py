@@ -5,7 +5,8 @@ import os
 HEADER = 64          # tamano fijo de la cabecera que indica la longitud del mensaje
 FORMAT = 'utf-8'     
 
-DB_FILE = os.environ.get("DB_FILE", "wm_central.db") # config para railway
+DB_FILE = os.environ.get("DB_FILE", "wm_central.db") # ruta a la SQLite compartida
+INTERNAL_PORT = int(os.environ.get("INTERNAL_PORT", "5051")) # puerto HTTP interno de Docker para avisos de Registry y API_Central
 
 ## KAFKA
 TOPIC_REQ = "wm.central.solicitudes"   # topic donde Central recibe las peticiones de riego

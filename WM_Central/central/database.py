@@ -6,6 +6,7 @@
 #   riegos(id_solicitud, ws_id, solicitante, duracion_s, estado, creado_ts) -> cada peticion de riego aceptada y su estado 
 #   telemetry_latest(ws_id, id_solicitud, caudal_lpm, volumen_l, ts) -> ultima medida de cada estacion que esta regando
 
+import datetime
 import sqlite3
 import time
 
@@ -164,3 +165,19 @@ def already_processed(db, id_msg):
     )
     db.commit()
     return cur.rowcount == 0
+
+
+# Fecha y hora actual en UTC formato ISO para la tabla de auditoria
+def utc_iso_now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# Inserta un evento estructurado en audit_logs usando la conexion abierta (el commit lo hace quien llama)
+def write_audit_log(db, actor, source_ip, action, details):
+    db.execute(
+        """
+        INSERT INTO audit_logs (ts, actor, source_ip, action, details)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (utc_iso_now(), actor, source_ip, action, details)
+    )
