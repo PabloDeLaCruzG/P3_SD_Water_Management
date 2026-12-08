@@ -35,7 +35,8 @@ def init_db():
                     token_hash TEXT,
                     aes_key TEXT,
                     block_reason TEXT,
-                    registered_at INTEGER
+                    registered_at INTEGER,
+                    token_expires_at INTEGER
                 )
             """)
 
@@ -48,6 +49,7 @@ def init_db():
                 "aes_key": "ALTER TABLE stations ADD COLUMN aes_key TEXT",
                 "block_reason": "ALTER TABLE stations ADD COLUMN block_reason TEXT",
                 "registered_at": "ALTER TABLE stations ADD COLUMN registered_at INTEGER",
+                "token_expires_at": "ALTER TABLE stations ADD COLUMN token_expires_at INTEGER",
             }
             for col_name, alter_sql in migrations.items():
                 if col_name not in existing_cols:

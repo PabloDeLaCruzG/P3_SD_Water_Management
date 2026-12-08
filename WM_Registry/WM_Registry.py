@@ -61,23 +61,24 @@ def register_station():
     token = secrets.token_urlsafe(32)
     token_digest = security.hash_token(token)
     now_ts = int(time.time())
+    expires_at = now_ts + config.TOKEN_TTL_S
     client_ip = security.get_client_ip()
 
     conn = database.get_db_connection()
     try:
         conn.execute(
             """
-            INSERT INTO stations (id, ubicacion, status, token_hash, aes_key, block_reason, registered_at)
-            VALUES (?, ?, 'DESCONECTADA', ?, NULL, NULL, ?)
+            INSERT INTO stations (id, ubicacion, status, token_hash, aes_key, block_reason, registered_at, token_expires_at)
+            VALUES (?, ?, 'DESCONECTADA', ?, NULL, NULL, ?, ?)
             """,
-            (ws_id, location, token_digest, now_ts),
+            (ws_id, location, token_digest, now_ts, expires_at),
         )
         database.write_audit_log(
             conn,
             ws_id,
             client_ip,
             "WS_REGISTER",
-            f"Alta completada en ubicacion '{location}'",
+            f"Alta completada en ubicacion '{location}' (TTL={config.TOKEN_TTL_S}s)",
         )
         conn.commit()
     except sqlite3.IntegrityError:
@@ -100,6 +101,7 @@ def register_station():
         "id": ws_id,
         "ubicacion": location,
         "token": token,
+        "expires_at": expires_at,
     }), 201
 
 
@@ -109,7 +111,7 @@ def get_station(ws_id):
     conn = database.get_db_connection()
     try:
         row = conn.execute(
-            "SELECT id, ubicacion, status, registered_at FROM stations WHERE id = ?",
+            "SELECT id, ubicacion, status, registered_at, token_expires_at FROM stations WHERE id = ?",
             (ws_id,),
         ).fetchone()
     finally:
@@ -124,6 +126,7 @@ def get_station(ws_id):
         "status": row["status"],
         "registered": True,
         "registered_at": row["registered_at"],
+        "token_expires_at": row["token_expires_at"],
     }), 200
 
 
@@ -167,12 +170,12 @@ def update_station(ws_id):
     return jsonify({"id": ws_id, "ubicacion": location}), 200
 
 
-# DELETE /stations/<ws_id> - Da de baja la WS (requiere su token) y avisa a Central
+# DELETE /stations/<ws_id> - Da de baja la WS (permite token caducado si su hash coincide) y avisa a Central
 @app.route("/stations/<ws_id>", methods=["DELETE"])
 def delete_station(ws_id):
     conn = database.get_db_connection()
     try:
-        _, error_resp = security.authenticate_station(conn, ws_id)
+        _, error_resp = security.authenticate_station(conn, ws_id, allow_expired=True)
         if error_resp is not None:
             return error_resp
 

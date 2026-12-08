@@ -2,6 +2,9 @@
 
 import hashlib
 import hmac
+import time
+import time
+import time
 
 from flask import jsonify, request
 
@@ -50,11 +53,11 @@ def validate_location(value):
     return clean
 
 
-# Verifica que la WS existe y que el Bearer token coincide con su SHA-256 en BD
-# Devuelve (row, None) si es valido, o (None, (response, status_code)) si falla
-def authenticate_station(conn, ws_id):
+# Verifica que la WS existe, que el Bearer token coincide con su SHA-256 y que no ha caducado
+# allow_expired=True se usa en DELETE para que una WS con token caducado pueda darse de baja y re-registrarse
+def authenticate_station(conn, ws_id, allow_expired=False):
     row = conn.execute(
-        "SELECT id, ubicacion, status, token_hash FROM stations WHERE id = ?",
+        "SELECT id, ubicacion, status, token_hash, token_expires_at FROM stations WHERE id = ?",
         (ws_id,),
     ).fetchone()
     if row is None:
@@ -85,5 +88,18 @@ def authenticate_station(conn, ws_id):
         )
         conn.commit()
         return None, (jsonify({"error": "Token invalido"}), 401)
+
+    # Comprueba la caducidad del token si no estamos en una baja
+    expires_at = row["token_expires_at"]
+    if not allow_expired and expires_at is not None and int(time.time()) > expires_at:
+        database.write_audit_log(
+            conn,
+            ws_id,
+            get_client_ip(),
+            "AUTH_FAIL",
+            "Token caducado en peticion a WM_Registry",
+        )
+        conn.commit()
+        return None, (jsonify({"error": "Token caducado; date de baja y vuelve a registrarte"}), 401)
 
     return row, None
