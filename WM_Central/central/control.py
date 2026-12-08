@@ -230,3 +230,92 @@ def force_unregister_station(db, ws_id, source_ip="WM_Registry"):
     _publish_engine_command(ws_id, "BLOQUEAR")
     print(f"[CENTRAL] Baja en caliente de {ws_id} aplicada (socket_cerrado={socket_closed})")
     return True, f"Baja aplicada en Central para {ws_id}"
+
+
+# Restaura (revoca) la clave simetrica de una WS: borra aes_key, pasa a FUERA_DE_SERVICIO y corta su socket TLS
+# La estacion tendra que volver a autenticarse desde el menu de WM_WS_M para recibir nueva clave
+def revoke_keys(db, ws_id, source_ip="CENTRAL"):
+    row = db.execute("SELECT status FROM stations WHERE id = ?", (ws_id,)).fetchone()
+    if row is None:
+        return False, f"Estacion {ws_id} no registrada"
+
+    # Borra la clave simetrica y deja el motivo CLAVE_REVOCADA en SQLite
+    db.execute(
+        "UPDATE stations SET aes_key = NULL, status = 'FUERA_DE_SERVICIO', block_reason = 'CLAVE_REVOCADA' "
+        "WHERE id = ?",
+        (ws_id,),
+    )
+    database.write_audit_log(
+        db,
+        ws_id,
+        source_ip,
+        "KEY_REVOKED",
+        f"Claves restauradas/revocadas por Central (previo: {row[0]}) -> FUERA_DE_SERVICIO",
+    )
+    db.commit()
+
+    # Cierra riegos abiertos y bloquea al Engine mientras no tenga nueva clave
+    irrigation.abort_station_irrigations(db, ws_id, "CLAVE_REVOCADA", "Claves revocadas por Central")
+    _publish_engine_command(ws_id, "BLOQUEAR")
+
+    # Quita el socket de active_ws, avisa con REVOKED y lo cierra para forzar re-autenticacion manual
+    with socket_server.active_ws_lock:
+        conn = socket_server.active_ws.pop(ws_id, None)
+
+    if conn is not None:
+        try:
+            conn.sendall("REVOKED#Claves revocadas por Central".encode("utf-8"))
+        except OSError:
+            pass
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+    print(f"[CENTRAL] {ws_id}: claves revocadas -> FUERA_DE_SERVICIO (debe re-autenticarse)")
+    return True, f"Claves de {ws_id} revocadas (FUERA_DE_SERVICIO)"
+
+
+# Restaura (revoca) las claves de una WS: borra aes_key, pasa a FUERA_DE_SERVICIO y corta su socket TLS
+# La WS tendra que volver a autenticarse desde el menu de WM_WS_M para recibir clave nueva
+def revoke_keys(db, ws_id, source_ip="CENTRAL"):
+    row = db.execute("SELECT status FROM stations WHERE id = ?", (ws_id,)).fetchone()
+    if row is None:
+        return False, f"Estacion {ws_id} no registrada"
+
+    db.execute(
+        "UPDATE stations SET aes_key = NULL, status = 'FUERA_DE_SERVICIO', block_reason = 'CLAVE_REVOCADA' "
+        "WHERE id = ?",
+        (ws_id,),
+    )
+    database.write_audit_log(
+        db,
+        ws_id,
+        source_ip,
+        "KEY_REVOKED",
+        f"Claves revocadas por Central (previo: {row[0]}); requiere nueva autenticacion desde WM_WS_M",
+    )
+    db.commit()
+
+    # Cierra cualquier riego abierto y ordena BLOQUEAR al Engine
+    irrigation.abort_station_irrigations(db, ws_id, "CLAVE_REVOCADA", "Claves revocadas por Central")
+    _publish_engine_command(ws_id, "BLOQUEAR")
+
+    # Avisa al Monitor y cierra su socket TLS para forzar nueva autenticacion manual
+    with socket_server.active_ws_lock:
+        conn = socket_server.active_ws.pop(ws_id, None)
+
+    socket_closed = False
+    if conn is not None:
+        try:
+            conn.sendall("REVOKED#Claves revocadas por Central".encode("utf-8"))
+        except OSError:
+            pass
+        try:
+            conn.close()
+            socket_closed = True
+        except OSError:
+            pass
+
+    print(f"[CENTRAL] Claves de {ws_id} revocadas -> FUERA_DE_SERVICIO (socket_cerrado={socket_closed})")
+    return True, f"Claves de {ws_id} revocadas (FUERA_DE_SERVICIO; re-autenticar desde WM_WS_M)"

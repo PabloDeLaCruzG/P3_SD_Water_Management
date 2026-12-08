@@ -1,9 +1,12 @@
 # WM_WS_M.py - Monitor de la Watering Station
-# Se registra/da de baja en WM_Registry por HTTPS, se conecta a WM_Central y vigila la salud del Engine
+# Se registra/da de baja en WM_Registry por HTTPS, se autentica en WM_Central por socket TLS,
+# pasa la clave AES-256 al Engine (WM_WS_E) y vigila su salud cada segundo
 
 import argparse
+import os
 import select
 import socket
+import ssl
 import threading
 import time
 
@@ -32,7 +35,7 @@ def parse_args():
     parser.add_argument(
         "Port_Central",
         type=int,
-        help="Puerto de la Central a la que se comunica (WM_Central)",
+        help="Puerto TLS de la Central a la que se comunica (WM_Central)",
     )
     parser.add_argument(
         "IP_Central",
@@ -101,25 +104,39 @@ def recv(conn):
     return body.decode(FORMAT)
 
 
-# Envia REGISTRO a Central y devuelve True si Central lo acepta
-def register_in_central(central, ws_id, location):
-    send(central, f"REGISTRO#{ws_id}#{location}")
-    response = central.recv(2048).decode(FORMAT)
-    print(f"[Monitor] Central responde: {response}")
-    return response.startswith("STATUS#OK")
+# Envia AUTH#id#token por el socket TLS y devuelve la clave AES-256 (base64) si Central acepta, o None si rechaza
+def authenticate_in_central(central_tls, ws_id, token):
+    send(central_tls, f"AUTH#{ws_id}#{token}")
+    response = central_tls.recv(4096).decode(FORMAT)
+    if response.startswith("STATUS#OK#"):
+        aes_key_b64 = response.split("#", 2)[2].strip()
+        if not aes_key_b64:
+            print("[Monitor] Central contesto OK pero no envio clave AES")
+            return None
+        # Nunca imprimimos la clave AES completa por pantalla
+        print(f"[Monitor] Autenticacion TLS correcta; clave AES-256 recibida ({aes_key_b64[:6]}...)")
+        return aes_key_b64
+
+    print(f"[Monitor] Central rechazo la autenticacion: {response or 'sin respuesta'}")
+    return None
 
 
-# Conexion con Central protegida con lock (la usan el hilo del menu y el hilo que vigila al Engine)
+# Conexion TLS con Central protegida con lock (la usan el hilo del menu y el hilo que vigila al Engine)
 class CentralLink:
     RETRY_INTERVAL = 3   # segundos minimos entre intentos de reconexion automatica
 
-    def __init__(self, ip, port, ws_id, location):
+    def __init__(self, ip, port, ws_id, location, cert_path):
         self.ip = ip
         self.port = port
         self.ws_id = ws_id
         self.location = location
+        self.cert_path = cert_path
+        self.token = None
+        self.aes_key = None
+        self.key_version = 0       # Sube cada vez que llega una clave nueva o se borra (avisa al Engine)
         self.sock = None
-        self.enabled = False       # Solo reconecta automaticamente cuando el usuario ya se ha conectado
+        self.enabled = False       # Solo reconecta automaticamente cuando ya hubo autenticacion previa
+        self.revoked = False       # True si Central revoco claves (exige re-autenticacion manual)
         self.reconnected = False   # True tras una reconexion, lo consume engine_handler
         self.last_try = 0
         self.lock = threading.RLock()
@@ -129,93 +146,189 @@ class CentralLink:
         with self.lock:
             self.location = new_location
 
-    # Abre la conexion con Central y registra/autentica la estacion. True si Central acepta
-    def connect(self):
+    # Devuelve (version, clave_aes_b64) de forma segura para que engine_handler detecte cambios de clave
+    def get_key_snapshot(self):
         with self.lock:
+            return self.key_version, self.aes_key
+
+    # Abre socket TLS validando server.crt y envia AUTH#id#token. True si Central acepta
+    def connect(self, token=None):
+        with self.lock:
+            if token is not None:
+                self.token = token
+            if not self.token:
+                print("[Monitor] No hay token local para autenticar en WM_Central")
+                return False
+            if not os.path.exists(self.cert_path):
+                print(f"[Monitor] Certificado TLS no encontrado en '{self.cert_path}'")
+                return False
+
             self._close_socket()
             self.last_try = time.time()
+            raw_sock = None
+            tls_sock = None
             try:
-                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                sock.settimeout(5)
-                sock.connect((self.ip, self.port))
-                print(f"[Monitor] Conectado a Central en {self.ip}:{self.port}")
-                if not register_in_central(sock, self.ws_id, self.location):
-                    sock.close()
+                # Valida firma y SAN del servidor (nunca CERT_NONE ni check_hostname=False)
+                ctx = ssl.create_default_context(cafile=self.cert_path)
+                raw_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                raw_sock.settimeout(5)
+                raw_sock.connect((self.ip, self.port))
+                tls_sock = ctx.wrap_socket(raw_sock, server_hostname=self.ip)
+                print(f"[Monitor] Canal TLS establecido con Central ({self.ip}:{self.port}, {tls_sock.version()})")
+
+                aes_key_b64 = authenticate_in_central(tls_sock, self.ws_id, self.token)
+                if not aes_key_b64:
+                    tls_sock.close()
+                    # Si Central rechazo credenciales/caducidad no insistimos en bucle
+                    self.enabled = False
                     return False
-            except OSError as exc:
-                print(f"[Monitor] No se pudo conectar con Central ({self.ip}:{self.port}): {exc}")
+            except ssl.SSLError as exc:
+                print(f"[Monitor] Error TLS al validar WM_Central: {exc}")
+                self._safe_close(tls_sock or raw_sock)
+                self.enabled = False
                 return False
-            self.sock = sock
+            except OSError as exc:
+                print(f"[Monitor] Imposible conectar con WM_Central ({self.ip}:{self.port}): {exc}")
+                self._safe_close(tls_sock or raw_sock)
+                return False
+
+            self.sock = tls_sock
+            self.aes_key = aes_key_b64
+            self.key_version += 1
             self.enabled = True
+            self.revoked = False
             return True
 
-    # True si el socket sigue abierto (si Central lo cerro, select lo marca legible con 0 bytes)
+    # True si el socket TLS sigue abierto; detecta tambien si Central mando REVOKED# antes de cerrar
+    # En SSLSocket no se puede usar MSG_PEEK, por eso comprobamos pending()/select() y leemos si hay datos
     def alive(self):
         with self.lock:
             if self.sock is None:
                 return False
             try:
-                readable, _, _ = select.select([self.sock], [], [], 0)
-                if readable and not self.sock.recv(1, socket.MSG_PEEK):
+                has_data = self.sock.pending() > 0
+                if not has_data:
+                    readable, _, _ = select.select([self.sock], [], [], 0)
+                    has_data = bool(readable)
+                if not has_data:
+                    return True
+
+                prev_timeout = self.sock.gettimeout()
+                self.sock.settimeout(0.2)
+                try:
+                    chunk = self.sock.recv(2048)
+                finally:
+                    if self.sock is not None:
+                        self.sock.settimeout(prev_timeout)
+
+                if not chunk:
+                    self._close_socket()
+                    return False
+
+                msg = chunk.decode(FORMAT, errors="replace")
+                if msg.startswith("REVOKED#"):
+                    # Revocacion explicita: se desactiva reconexion automatica para exigir opcion 5 del menu
+                    self.enabled = False
+                    self.revoked = True
+                    self.aes_key = None
+                    self.key_version += 1
+                    self._close_socket()
+                    print("\n[Monitor] AVISO: Claves revocadas por WM_Central. Usa la opcion 5 para re-autenticarte.")
                     return False
                 return True
-            except OSError:
+            except socket.timeout:
+                return True
+            except (ssl.SSLError, OSError):
+                self._close_socket()
                 return False
 
-    # Comprueba la conexion y, si esta habilitada y se cayo, la rehace cada RETRY_INTERVAL s
+    # Comprueba la conexion y, si esta habilitada y se cayo Central, reconecta cada RETRY_INTERVAL s
     def ensure(self):
         with self.lock:
             if not self.enabled:
                 return False
             if self.alive():
                 return True
+            if not self.enabled:
+                # alive() pudo desactivar enabled si recibio REVOKED#
+                return False
             if time.time() - self.last_try < self.RETRY_INTERVAL:
                 return False
-            print("[Monitor] Conexion con Central perdida, reintentando...")
+            print("\n[Monitor] Conexion con Central perdida, reintentando...")
             if self.connect():
                 self.reconnected = True
-                print("[Monitor] Reconectado de nuevo en Central")
+                print("[Monitor] Reconectado y re-autenticado en Central")
                 return True
             return False
 
-    # Envia un mensaje a Central y lee su respuesta. True si Central contesto
+    # Envia un mensaje a Central por TLS y lee su respuesta. True si Central contesto
     def notify(self, msg):
         with self.lock:
             if not self.ensure():
                 return False
             try:
-                print(f"[Monitor] -> Central: {msg}")
+                print(f"\n[Monitor] -> Central: {msg}")
                 send(self.sock, msg)
                 response = self.sock.recv(2048).decode(FORMAT)
-            except OSError:
+            except (ssl.SSLError, OSError):
                 self._close_socket()
                 return False
-            if not response:   # Central cerro la conexion
+            if not response:
                 self._close_socket()
+                return False
+            if response.startswith("REVOKED#"):
+                self.enabled = False
+                self.revoked = True
+                self.aes_key = None
+                self.key_version += 1
+                self._close_socket()
+                print("\n[Monitor] AVISO: Claves revocadas por WM_Central. Usa la opcion 5 para re-autenticarte.")
                 return False
             print(f"[Monitor] <- Central: {response}")
             return True
 
+    @staticmethod
+    def _safe_close(sock_obj):
+        if sock_obj is not None:
+            try:
+                sock_obj.close()
+            except OSError:
+                pass
+
     # Cierra el socket actual sin tocar el flag enabled (uso interno)
     def _close_socket(self):
         if self.sock is not None:
-            try:
-                self.sock.close()
-            except OSError:
-                pass
+            self._safe_close(self.sock)
             self.sock = None
 
-    # Desconecta de Central y desactiva la reconexion automatica (al darse de baja o salir)
+    # Desconecta de Central, borra la clave AES de memoria y desactiva la reconexion automatica
     def disconnect(self):
         with self.lock:
             self.enabled = False
+            self.revoked = False
+            if self.aes_key is not None:
+                self.aes_key = None
+                self.key_version += 1
             self._close_socket()
 
 
-# Vigila a un Engine conectado: le manda su ID y consulta SALUD cada segundo
+# Envia al Engine la clave AES-256 actual (o KEY#CLEAR si se borro) por el socket local
+def sync_key_to_engine(engine, link, last_sent_version):
+    version, aes_key = link.get_key_snapshot()
+    if version == last_sent_version:
+        return last_sent_version
+    if aes_key:
+        send(engine, f"KEY#{aes_key}")
+    elif last_sent_version != -1:
+        send(engine, "KEY#CLEAR")
+    return version
+
+
+# Vigila a un Engine conectado: le manda su ID, sincroniza su clave AES-256 y consulta SALUD cada segundo
 def engine_handler(engine, link, id_ws, en_averia, stop_event):
     engine.settimeout(ENGINE_TIMEOUT)
     send(engine, f"ID#{id_ws}")
+    last_key_version = sync_key_to_engine(engine, link, -1)
     last_print = 0
 
     while not stop_event.is_set():
@@ -223,6 +336,8 @@ def engine_handler(engine, link, id_ws, en_averia, stop_event):
         resp = None
 
         try:
+            # Si hubo autenticacion o revocacion desde el menu, actualiza la clave en el Engine
+            last_key_version = sync_key_to_engine(engine, link, last_key_version)
             send(engine, "SALUD")
             resp = recv(engine)
             if resp is None:
@@ -276,7 +391,7 @@ def engine_server_loop(port_engine, link, ws_id, stop_event):
             try:
                 engine, addr = server.accept()
             except socket.timeout:
-                link.ensure()   # Tambien reconecta con Central si no hay Engine conectado
+                link.ensure()   # Tambien detecta REVOKED# o reconecta mientras no hay Engine
                 continue
             except OSError:
                 break
@@ -290,7 +405,7 @@ def engine_server_loop(port_engine, link, ws_id, stop_event):
         server.close()
 
 
-# Muestra el menu interactivo de WM_WS_M para gestionar registro/baja HTTPS y conexion con Central
+# Muestra el menu interactivo de WM_WS_M para gestionar registro HTTPS y autenticacion TLS con Central
 def run_menu(registry, link, ws_id, initial_location, stop_event):
     current_location = initial_location
     token = registry.load_token()
@@ -301,16 +416,24 @@ def run_menu(registry, link, ws_id, initial_location, stop_event):
         print("[Monitor] Sin token local. Usa la opcion 1 para darte de alta en WM_Registry.")
 
     while not stop_event.is_set():
-        central_state = "CONECTADO" if link.alive() else "DESCONECTADO"
+        if link.alive():
+            central_state = "CONECTADO (TLS)"
+        elif link.revoked:
+            central_state = "REVOCADA (requiere opcion 5)"
+        else:
+            central_state = "DESCONECTADO"
+        _, aes_key = link.get_key_snapshot()
+        aes_state = f"{aes_key[:6]}..." if aes_key else "ninguna"
         token_state = registry.token_preview(token)
+
         print(f"""
 ===== WM_WS_M ({ws_id} | {current_location}) =====
-  Token local: {token_state} | Central: {central_state}
+  Token: {token_state} | Clave AES: {aes_state} | Central: {central_state}
   1) Dar de alta en WM_Registry (HTTPS)
   2) Dar de baja en WM_Registry (HTTPS)
   3) Consultar estado y verificar token en WM_Registry
   4) Actualizar ubicacion en WM_Registry
-  5) Conectar / autenticar en WM_Central
+  5) Conectar / re-autenticar en WM_Central (TLS)
   0) Salir
 """)
         try:
@@ -343,7 +466,6 @@ def run_menu(registry, link, ws_id, initial_location, stop_event):
                 if data is not None:
                     print(f"[Monitor] Central notificada por Registry: {data.get('central_notified')}")
             elif not registry.load_token():
-                # Si el servidor devolvio 404 y se limpio el fichero local, sincronizamos memoria
                 token = None
                 link.disconnect()
 
@@ -371,12 +493,12 @@ def run_menu(registry, link, ws_id, initial_location, stop_event):
 
         elif option == "5":
             if not token:
-                print("[Monitor] No puedes conectar a WM_Central sin estar registrado. Usa primero la opcion 1.")
+                print("[Monitor] No puedes autenticarte en WM_Central sin estar registrado. Usa primero la opcion 1.")
                 continue
-            if link.connect():
-                print("[Monitor] Conexion con WM_Central activa")
+            if link.connect(token):
+                print("[Monitor] Conexion TLS y autenticacion con WM_Central activas")
             else:
-                print("[Monitor] No se pudo conectar o Central rechazo la peticion")
+                print("[Monitor] No se pudo conectar o Central rechazo la autenticacion")
 
         elif option == "0":
             print("[Monitor] Cerrando...")
@@ -398,7 +520,13 @@ if __name__ == "__main__":
         ws_id=args.WS_ID,
         token_dir=args.token_dir,
     )
-    link = CentralLink(args.IP_Central, args.Port_Central, args.WS_ID, args.WS_Location)
+    link = CentralLink(
+        args.IP_Central,
+        args.Port_Central,
+        args.WS_ID,
+        args.WS_Location,
+        args.cert,
+    )
     stop_event = threading.Event()
 
     # Arranca el servidor para el Engine en segundo plano mientras el hilo principal atiende el menu

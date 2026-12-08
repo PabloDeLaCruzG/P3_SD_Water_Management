@@ -7,6 +7,8 @@ FORMAT = 'utf-8'
 
 DB_FILE = os.environ.get("DB_FILE", "wm_central.db") # ruta a la SQLite compartida
 INTERNAL_PORT = int(os.environ.get("INTERNAL_PORT", "5051")) # puerto HTTP interno de Docker para avisos de Registry y API_Central
+TLS_CERT_FILE = os.environ.get("TLS_CERT_FILE", "certs/server.crt") # certificado TLS para sockets con WM_WS_M
+TLS_KEY_FILE = os.environ.get("TLS_KEY_FILE", "certs/server.key")   # clave privada TLS de WM_Central
 
 ## KAFKA
 TOPIC_REQ = "wm.central.solicitudes"   # topic donde Central recibe las peticiones de riego

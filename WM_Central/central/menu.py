@@ -1,24 +1,27 @@
+# menu.py - Ejecucion de ordenes de Central (REGAR / BLOQUEAR / ACTIVAR / REVOCAR_CLAVES)
+
 import json
 import time
 import uuid
- 
+
 from WM_Central.central import config
+from WM_Central.central import control
 from WM_Central.central import database
 from WM_Central.central import kafka_utils
-from WM_Central.central import control 
- 
+
 CENTRAL_ORIGIN = "FO:CENTRAL"
- 
- 
+
+
+# Devuelve la lista de IDs de estaciones actualmente en estado ACTIVADA
 def available_stations():
-    # Las que ahora mismo estan ACTIVADAS (ni regando, ni con fuga, ni desconectadas)
     conn = database.get_db_connection()
     try:
         return [r[0] for r in conn.execute("SELECT id FROM stations WHERE status = 'ACTIVADA' ORDER BY id")]
     finally:
         conn.close()
- 
- 
+
+
+# Publica una SOLICITUD_RIEGO en Kafka originada desde Central
 def request_irrigation(ws_id, duration_s):
     request_id = str(uuid.uuid4())    # id_msg = id_solicitud, igual que hace un operario
     envelope = {
@@ -31,10 +34,10 @@ def request_irrigation(ws_id, duration_s):
     kafka_utils.producer.produce(config.TOPIC_REQ, value=json.dumps(envelope).encode(config.FORMAT))
     kafka_utils.producer.poll(0)
     return request_id
- 
- 
+
+
+# Pide riego en todas las estaciones disponibles
 def irrigate_all(duration_s):
-    # Devuelve los ids de las estaciones a las que se ha pedido riego
     if kafka_utils.producer is None:
         raise RuntimeError("Kafka aun no esta listo")
     ids = available_stations()
@@ -43,8 +46,9 @@ def irrigate_all(duration_s):
     print(f"[MENU] Central pide riego de {duration_s}s en {len(ids)} estaciones: {', '.join(ids) or '-'}")
     return ids
 
+
 # Ejecuta una orden de Central sobre una estacion o sobre todas
-# action: REGAR | BLOQUEAR | ACTIVAR. target: id de estacion o "TODAS"
+# action: REGAR | BLOQUEAR | ACTIVAR | REVOCAR_CLAVES. target: id de estacion o "TODAS"
 def run_order(action, target, duration_s=None):
     if kafka_utils.producer is None:
         raise RuntimeError("Kafka aun no esta listo")
@@ -61,14 +65,19 @@ def run_order(action, target, duration_s=None):
             text = f"Riego pedido en {target} (el resultado sale en Mensajes)"
         return {"resumen": text, "mensajes": [text], "estaciones": ids}
 
-    # BLOQUEAR / ACTIVAR: cada orden devuelve (ok, mensaje)
+    # BLOQUEAR / ACTIVAR / REVOCAR_CLAVES: cada orden devuelve (ok, mensaje)
     conn = database.get_db_connection()
     try:
         if target == "TODAS":
             ids = [s[0] for s in control.list_stations(conn)]
         else:
             ids = [target]
-        order = control.block_station if action == "BLOQUEAR" else control.activate_station
+        orders = {
+            "BLOQUEAR": control.block_station,
+            "ACTIVAR": control.activate_station,
+            "REVOCAR_CLAVES": control.revoke_keys,
+        }
+        order = orders[action]
         results = [(ws_id, *order(conn, ws_id)) for ws_id in ids]
     finally:
         conn.close()

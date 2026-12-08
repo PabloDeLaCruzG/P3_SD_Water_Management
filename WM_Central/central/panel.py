@@ -1,3 +1,5 @@
+# panel.py - Panel web local de WM_Central (estado de estaciones, acciones y log en directo)
+
 import collections
 import json
 import os
@@ -6,23 +8,24 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
- 
+
 from WM_Central.central import config
+from WM_Central.central import database
 from WM_Central.central import menu
- 
+
 ##################################################################
 ## MENSAJES DE LA APLICACION: copia de lo que Central imprime por consola
- 
+
 LOG = collections.deque(maxlen=60)
- 
- 
+
+
 class _Tee:
     # Sustituye a sys.stdout: sigue escribiendo en la consola y ademas guarda cada linea
     def __init__(self, real):
         self.real = real
         self.buf = ""
         self.lock = threading.Lock()
- 
+
     def write(self, text):
         self.real.write(text)
         with self.lock:
@@ -32,35 +35,36 @@ class _Tee:
                 if line.strip():
                     LOG.append(time.strftime("%H:%M:%S ") + line)
         return len(text)
- 
+
     def flush(self):
         self.real.flush()
- 
+
     def __getattr__(self, name):
         return getattr(self.real, name)
- 
- 
+
+
 def install_log_capture():
     if not isinstance(sys.stdout, _Tee):
         sys.stdout = _Tee(sys.stdout)
- 
- 
+
+
 ##################################################################
 ## DATOS
- 
+
 def get_state():
-    conn = sqlite3.connect(config.DB_FILE, timeout=5)
+    conn = database.get_db_connection()
     try:
         telemetry = {r[0]: (r[1], r[2]) for r in conn.execute(
             "SELECT ws_id, caudal_lpm, volumen_l FROM telemetry_latest")}
         running = {r[0]: r[1] for r in conn.execute(
             "SELECT ws_id, solicitante FROM riegos WHERE estado = 'EN_CURSO'")}
         stations = []
-        for ws_id, location, status in conn.execute(
-                "SELECT id, ubicacion, status FROM stations ORDER BY ubicacion, id"):
+        for ws_id, location, status, block_reason, aes_key in conn.execute(
+                "SELECT id, ubicacion, status, block_reason, aes_key FROM stations ORDER BY ubicacion, id"):
             flow, volume = telemetry.get(ws_id, (None, None))
             stations.append({
                 "id": ws_id, "ubicacion": location, "estado": status,
+                "motivo_bloqueo": block_reason, "clave_aes": bool(aes_key),
                 "caudal": flow, "volumen": volume, "operario": running.get(ws_id),
             })
         recent = [
@@ -72,11 +76,11 @@ def get_state():
     finally:
         conn.close()
     return {"estaciones": stations, "riegos": recent, "log": list(LOG)}
- 
- 
+
+
 ##################################################################
 ## PAGINA
- 
+
 PAGE = """<!DOCTYPE html>
 <html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -103,6 +107,7 @@ pre{margin:0 24px 24px;padding:12px;background:#0a1318;border-radius:8px;height:
 input,button,select{padding:8px;border-radius:6px;border:0;font-size:14px}
 button{background:#7bd88f;color:#10202a;cursor:pointer}
 button.warn{background:#ffa726}
+button.danger{background:#ef5350;color:#fff}
 #conn{color:#ef5350;padding:0 24px}
 </style></head><body>
 <header><h1>WaterManagement <small>· Panel de Central</small></h1><div id="chips"></div></header>
@@ -114,7 +119,8 @@ button.warn{background:#ffa726}
 <input id="dur" type="number" min="1" value="30" style="width:110px" title="Duracion en segundos (solo al regar)">
 <button id="regar">Regar</button>
 <button id="bloquear" class="warn">Bloquear</button>
-<button id="activar">Activar</button><span id="res"></span></div>
+<button id="activar">Activar</button>
+<button id="revocar" class="danger">Restaurar claves</button><span id="res"></span></div>
 <h2>Riegos recientes</h2>
 <table><thead><tr><th>Hora</th><th>Estacion</th><th>Solicitante</th><th>Duracion</th><th>Estado</th></tr></thead><tbody id="riegos"></tbody></table>
 <h2>Mensajes de la aplicacion</h2>
@@ -131,8 +137,8 @@ function render(s){
   for(const w of s.estaciones){
     const l=label(w.estado);counts[l]=(counts[l]||0)+1;
     const c=el('div',null,'card '+(LABEL[w.estado]?w.estado:'otro'));
-    c.append(el('b',w.id),el('div',w.ubicacion),el('div',l));
-    if(w.estado==='FUERA_DE_SERVICIO'||w.estado==='BLOQUEADA'){}
+    c.append(el('b',w.id),el('div',w.ubicacion),el('div',l+(w.motivo_bloqueo?' ('+w.motivo_bloqueo+')':'')));
+    c.append(el('div','Clave AES: '+(w.clave_aes?'activa':'sin clave')));
     if(w.estado==='REGANDO'){
       c.append(el('div','Caudal: '+(w.caudal===null?'-':w.caudal)+' L/min'),
                el('div','Volumen: '+(w.volumen===null?'-':w.volumen)+' L'),
@@ -179,15 +185,16 @@ async function orden(accion){
 document.getElementById('regar').addEventListener('click',()=>orden('REGAR'));
 document.getElementById('bloquear').addEventListener('click',()=>orden('BLOQUEAR'));
 document.getElementById('activar').addEventListener('click',()=>orden('ACTIVAR'));
+document.getElementById('revocar').addEventListener('click',()=>orden('REVOCAR_CLAVES'));
 refresh();setInterval(refresh,1000);
 </script></body></html>
 """
- 
- 
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass    # no llenar la consola de Central con cada peticion
- 
+
     def send_body(self, code, body, ctype="application/json"):
         if not isinstance(body, bytes):
             body = json.dumps(body).encode()
@@ -197,7 +204,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
- 
+
     def do_GET(self):
         if self.path == "/api/state":
             try:
@@ -208,8 +215,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_body(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
         else:
             self.send_body(404, {"error": "no encontrado"})
- 
-    # Ordenes de Central: regar / bloquear / activar, a una o a todas
+
+    # Ordenes de Central: regar / bloquear / activar / restaurar claves, a una o a todas
     def do_POST(self):
         if self.path not in ("/api/orden", "/api/regar_todas"):
             self.send_body(404, {"error": "no encontrado"})
@@ -232,7 +239,7 @@ class Handler(BaseHTTPRequestHandler):
         target = data.get("ws_id")
         duration_s = data.get("duracion_s")
 
-        if action not in ("REGAR", "BLOQUEAR", "ACTIVAR"):
+        if action not in ("REGAR", "BLOQUEAR", "ACTIVAR", "REVOCAR_CLAVES"):
             self.send_body(400, {"error": "Orden no valida"})
             return
         if not isinstance(target, str) or not target:
@@ -252,8 +259,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_body(500, {"error": str(e)})
             return
         self.send_body(200, result)
- 
- 
+
+
 def run_panel(port=None):
     port = port or int(os.environ.get("PANEL_PORT") or os.environ.get("PORT") or 8080)
     install_log_capture()
