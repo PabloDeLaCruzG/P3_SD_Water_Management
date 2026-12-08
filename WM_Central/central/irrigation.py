@@ -98,6 +98,13 @@ def handle_irrigation_request(msg, db):
         "VALUES (?, ?, ?, ?, 'PENDIENTE', ?)",
         (request_id, ws_id, origin, duration_s, int(time.time()))
     )
+    database.write_audit_log(
+        db,
+        origin,
+        "KAFKA",
+        "IRRIGATION_REQUEST",
+        f"Riego {request_id[:8]} solicitado en {ws_id} ({duration_s}s)"
+    )
     db.commit()
 
     kafka_utils.publish_json(f"wm.ws.{ws_id}", "INICIAR_RIEGO", {

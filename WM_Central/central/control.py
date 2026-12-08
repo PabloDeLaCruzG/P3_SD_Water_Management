@@ -239,10 +239,9 @@ def revoke_keys(db, ws_id, source_ip="CENTRAL"):
     if row is None:
         return False, f"Estacion {ws_id} no registrada"
 
-    # Borra la clave simetrica y deja el motivo CLAVE_REVOCADA en SQLite
+    # Primero deja el estado FUERA_DE_SERVICIO (CLAVE_REVOCADA) y avisa al Engine mientras aun existe la clave vieja
     db.execute(
-        "UPDATE stations SET aes_key = NULL, status = 'FUERA_DE_SERVICIO', block_reason = 'CLAVE_REVOCADA' "
-        "WHERE id = ?",
+        "UPDATE stations SET status = 'FUERA_DE_SERVICIO', block_reason = 'CLAVE_REVOCADA' WHERE id = ?",
         (ws_id,),
     )
     database.write_audit_log(
@@ -254,9 +253,13 @@ def revoke_keys(db, ws_id, source_ip="CENTRAL"):
     )
     db.commit()
 
-    # Cierra riegos abiertos y bloquea al Engine mientras no tenga nueva clave
+    # Cierra riegos abiertos y bloquea al Engine usando la clave anterior para que entienda la orden de parada
     irrigation.abort_station_irrigations(db, ws_id, "CLAVE_REVOCADA", "Claves revocadas por Central")
     _publish_engine_command(ws_id, "BLOQUEAR")
+
+    # Ahora borra la clave simetrica en BD: ningun mensaje cifrado con la clave vieja volvera a ser aceptado
+    db.execute("UPDATE stations SET aes_key = NULL WHERE id = ?", (ws_id,))
+    db.commit()
 
     # Quita el socket de active_ws, avisa con REVOKED y lo cierra para forzar re-autenticacion manual
     with socket_server.active_ws_lock:
