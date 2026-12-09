@@ -30,8 +30,8 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: wm_central
-    depends_on:
-      - broker
+    # Sin depends_on sobre broker: en local 'docker compose up -d' levanta todo junto,
+    # y en AWS Central-WM 'docker compose up -d wm_central wm_registry api_central front' no arranca un Kafka local
     ports:
       - "5050:5050"
       - "8080:8080"

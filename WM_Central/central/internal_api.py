@@ -83,23 +83,6 @@ class InternalHandler(BaseHTTPRequestHandler):
             self._send_json(200 if ok else 404, {"ok": ok, "ws_id": ws_id, "message": msg})
             return
 
-        # Revocacion de claves desde API externa/Front: POST /internal/ws/<ws_id>/revoke-keys
-        if self.path.startswith("/internal/ws/") and self.path.endswith("/revoke-keys"):
-            middle = self.path[len("/internal/ws/"):-len("/revoke-keys")]
-            ws_id = unquote(middle).strip()
-            if not ws_id or "/" in ws_id:
-                self._send_json(400, {"error": "ws_id invalido"})
-                return
-
-            db = database.get_db_connection()
-            try:
-                ok, msg = control.revoke_keys(db, ws_id, source_ip=source_ip)
-            finally:
-                db.close()
-
-            self._send_json(200 if ok else 404, {"ok": ok, "ws_id": ws_id, "message": msg})
-            return
-
         # Aviso de clima desde API_Central: POST /internal/alerta-clima
         if self.path == "/internal/alerta-clima":
             body = self._read_json_body()

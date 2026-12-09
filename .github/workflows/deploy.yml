@@ -36,3 +36,35 @@ jobs:
         file: ./WM_FO/Dockerfile
         push: true
         tags: ${{ secrets.DOCKER_USERNAME }}/practica-aws:fo
+    # imagen de WM_Registry (API REST HTTPS)
+    - name: Construir y subir WM_Registry
+      uses: docker/build-push-action@v4
+      with:
+        context: .
+        file: ./WM_Registry/Dockerfile
+        push: true
+        tags: ${{ secrets.DOCKER_USERNAME }}/practica-aws:registry
+    # imagen de API_Central
+    - name: Construir y subir API_Central
+      uses: docker/build-push-action@v4
+      with:
+        context: .
+        file: ./API_Central/Dockerfile
+        push: true
+        tags: ${{ secrets.DOCKER_USERNAME }}/practica-aws:api
+    # imagen del Front web
+    - name: Construir y subir Front
+      uses: docker/build-push-action@v4
+      with:
+        context: .
+        file: ./Front/Dockerfile
+        push: true
+        tags: ${{ secrets.DOCKER_USERNAME }}/practica-aws:front
+    # imagen de WM_W (Weather Control Office)
+    - name: Construir y subir WM_W
+      uses: docker/build-push-action@v4
+      with:
+        context: .
+        file: ./WM_W/Dockerfile
+        push: true
+        tags: ${{ secrets.DOCKER_USERNAME }}/practica-aws:w
