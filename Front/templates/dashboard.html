@@ -20,6 +20,12 @@
   </section>
   {% endif %}
 
+  {% if clima_error %}
+  <section class="aviso">
+    <strong>Aviso de WM_W:</strong> {{ clima_error }}
+  </section>
+  {% endif %}
+
   <section>
     <h2>Estaciones de riego</h2>
     <div class="scroll">

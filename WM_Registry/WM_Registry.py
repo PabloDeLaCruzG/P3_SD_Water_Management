@@ -181,6 +181,11 @@ def delete_station(ws_id):
 
         conn.execute("DELETE FROM stations WHERE id = ?", (ws_id,))
         conn.execute("DELETE FROM alertas_clima WHERE ws_id = ?", (ws_id,))
+        try:
+            # Limpia tambien el clima informativo si API_Central ya creo clima_actual
+            conn.execute("DELETE FROM clima_actual WHERE ws_id = ?", (ws_id,))
+        except sqlite3.OperationalError:
+            pass
         database.write_audit_log(
             conn,
             ws_id,

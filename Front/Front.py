@@ -58,11 +58,21 @@ def iso(ts):
 
 
 # Acciones de audit_logs que se consideran errores o incidencias (se muestran aparte)
-ERROR_MARKERS = ("FAIL", "ERROR", "CONFLICT", "LEAK_DETECTED", "KEY_REVOKED")
+ERROR_MARKERS = ("FAIL", "ERROR", "CONFLICT", "LEAK_DETECTED", "KEY_REVOKED", "DENIED")
 
 
 def es_error(action):
     return any(m in action for m in ERROR_MARKERS)
+
+
+def active_weather_error(logs_weather):
+    # Si el ultimo evento de conectividad de OpenWeather es WEATHER_ERROR (sin WEATHER_RECOVERED posterior), devuelve su texto
+    for log in logs_weather:
+        if log["action"] == "WEATHER_ERROR":
+            return log["details"]
+        if log["action"] == "WEATHER_RECOVERED":
+            return None
+    return None
 
 
 @app.get("/")
@@ -71,7 +81,8 @@ def dashboard():
     operarios, e2 = api_get("/api/operarios")
     riegos, e3 = api_get("/api/riegos", limit=10)
     alertas, e4 = api_get("/api/alertas")
-    logs_wm_w, e5 = api_get("/api/logs", prefijo="WEATHER", limit=10)    # WEATHER_ALERT, WEATHER_CLEAR...
+    logs_wm_w_data, e5 = api_get("/api/logs", prefijo="WEATHER", limit=10)    # WEATHER_ALERT, WEATHER_CLEAR, WEATHER_ERROR...
+    logs_wm_w = (logs_wm_w_data or {}).get("logs", [])
     logs, e6 = api_get("/api/logs", limit=100)
     logs = (logs or {}).get("logs", [])
 
@@ -81,7 +92,8 @@ def dashboard():
         operarios=(operarios or {}).get("operarios", []),
         riegos=(riegos or {}).get("riegos", []),
         alertas=(alertas or {}).get("alertas", []),
-        logs_wm_w=(logs_wm_w or {}).get("logs", []),
+        logs_wm_w=logs_wm_w,
+        clima_error=active_weather_error(logs_wm_w),
         auditoria=logs[:20],
         errores_log=[l for l in logs if es_error(l["action"])][:10],
         ahora_ts=time.time(),

@@ -1,6 +1,7 @@
 import argparse
 import collections
 import json
+import socket
 import threading
 import time
 import uuid
@@ -16,6 +17,7 @@ WAIT_BETWEEN_S = 4      # pausa entre servicios del fichero (lo pide el enunciad
 EXTRA_WAIT_S = 40       # margen sobre la duracion del riego (cubre el timeout de 30 s de Central)
  
 operator_id = None
+local_ip = "KAFKA"
 producer = None
 assigned = threading.Event()        # el consumidor ya tiene su particion asignada
 stop_listening = threading.Event()
@@ -49,12 +51,30 @@ def log_event(text):
 ##################################################################
 ## ENVIO
  
+def detect_local_ip(broker):
+    # Averigua la IP local de salida hacia el broker (UDP connect no envia paquetes) para la auditoria de Central
+    host, _, port_str = broker.partition(":")
+    port = int(port_str) if port_str.isdigit() else 9092
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect((host, port))
+        return sock.getsockname()[0]
+    except OSError:
+        try:
+            return socket.gethostbyname(socket.gethostname())
+        except OSError:
+            return "KAFKA"
+    finally:
+        sock.close()
+
+
 def publish(msg_type, payload, id_msg=None):
     id_msg = id_msg or str(uuid.uuid4())
     envelope = {
         "tipo": msg_type,
         "id_msg": id_msg,
         "origen": f"FO:{operator_id}",
+        "source_ip": local_ip,
         "ts": int(time.time()),
         "payload": payload,
     }
@@ -445,6 +465,7 @@ def run_web(port, host="127.0.0.1"):
 if __name__ == "__main__":
     args = parse_args()
     operator_id = args.ID_FO
+    local_ip = detect_local_ip(args.broker)
  
     producer = Producer({"bootstrap.servers": args.broker})
  

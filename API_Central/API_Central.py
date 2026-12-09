@@ -12,6 +12,7 @@
 #   GET    /api/operarios                   operarios (FO) vistos, deducidos de los riegos
 #   GET    /api/riegos?estado=&ws_id=&limit=   riegos
 #   PUT    /api/ws/<ws_id>/clima            WM_W: ultimo clima consultado de la estacion (informativo, para el Front)
+#   POST   /api/clima-error                 WM_W: avisa de fallo o recuperacion de OpenWeather (para Central y Front)
 #   GET    /api/logs?actor=&accion=&prefijo=&limit=   eventos de auditoria (audit_logs), mas recientes primero
 #
 # Variables de entorno:
@@ -19,6 +20,7 @@
 #   PORT                 puerto de escucha (por defecto 5000)
 #   CENTRAL_NOTIFY_URL   opcional: URL a la que avisar a la Central cuando cambia una alerta
 
+import datetime
 import os
 import sqlite3
 import time
@@ -80,6 +82,16 @@ def init_db():
                     ts INTEGER NOT NULL
                 )
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS audit_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    source_ip TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    details TEXT NOT NULL
+                )
+            """)
             conn.commit()
             return
         except sqlite3.OperationalError as exc:
@@ -107,6 +119,23 @@ def notify_central(ws_id, active, data):
     try:
         r = requests.post(CENTRAL_NOTIFY_URL, timeout=2,
                           json={"ws_id": ws_id, "activa": active, **data})
+        return r.status_code < 300
+    except requests.RequestException:
+        return False
+
+
+def utc_iso_now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def notify_central_weather_error(active, details):
+    # Avisa tambien a WM_Central para que muestre el error/recuperacion de OpenWeather por consola
+    if not CENTRAL_NOTIFY_URL:
+        return False
+    base = CENTRAL_NOTIFY_URL.rsplit("/internal/", 1)[0]
+    url = f"{base}/internal/clima-error"
+    try:
+        r = requests.post(url, timeout=2, json={"activo": active, "detalle": details})
         return r.status_code < 300
     except requests.RequestException:
         return False
@@ -237,6 +266,38 @@ def put_clima(ws_id):
     """, (ws_id, ciudad.strip(), float(temp), (condicion or "")[:80] or None, motivo, int(ts)))
     db.commit()
     return jsonify(ok=True, ws_id=ws_id)
+
+
+@app.post("/api/clima-error")
+def post_clima_error():
+    # Registra en auditoria (y avisa a Central) cuando WM_W pierde o recupera el acceso a OpenWeather
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not isinstance(body.get("activo"), bool):
+        return jsonify(error="se espera JSON con 'activo' booleano"), 400
+
+    active = body["activo"]
+    city = body.get("ciudad") or ""
+    extra = body.get("detalle") or ""
+    source_ip = request.remote_addr or "WM_W"
+
+    if active:
+        action = "WEATHER_ERROR"
+        details = "Imposible acceder al clima. Conexión con OpenWeather no disponible."
+        if city or extra:
+            info = ": ".join(p for p in (city, extra) if p)
+            details += f" ({info})"
+    else:
+        action = "WEATHER_RECOVERED"
+        details = "Conexion con OpenWeather restaurada."
+
+    db = get_db()
+    db.execute(
+        "INSERT INTO audit_logs (ts, actor, source_ip, action, details) VALUES (?, ?, ?, ?, ?)",
+        (utc_iso_now(), "WM_W", source_ip, action, details),
+    )
+    db.commit()
+    notified = notify_central_weather_error(active, details)
+    return jsonify(ok=True, action=action, central_notificada=notified)
 
 
 @app.get("/api/alertas")

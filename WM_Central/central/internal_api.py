@@ -116,6 +116,21 @@ class InternalHandler(BaseHTTPRequestHandler):
             self._send_json(200 if ok else 400, {"ok": ok, "ws_id": ws_id, "message": msg})
             return
 
+        # Aviso de fallo o recuperacion de OpenWeather desde API_Central: POST /internal/clima-error
+        if self.path == "/internal/clima-error":
+            body = self._read_json_body()
+            if body is None or not isinstance(body.get("activo"), bool):
+                self._send_json(400, {"error": "Se requiere 'activo' (bool)"})
+                return
+            detail = body.get("detalle") or (
+                "Imposible acceder al clima. Conexión con OpenWeather no disponible."
+                if body["activo"]
+                else "Conexion con OpenWeather restaurada."
+            )
+            print(f"[CLIMA] {detail}")
+            self._send_json(200, {"ok": True})
+            return
+
         self._send_json(404, {"error": "ruta interna no encontrada"})
 
 

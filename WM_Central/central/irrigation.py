@@ -58,15 +58,26 @@ def handle_irrigation_request(msg, db):
     print(f"[SOLICITUD] {origin} pide riego en {ws_id} durante {duration_s}s")
     kafka_utils.notify(reply, request_id, ws_id, "RECIBIDA")
 
+    raw_ip = msg.get("source_ip")
+    source_ip = raw_ip.strip() if isinstance(raw_ip, str) and raw_ip.strip() else "KAFKA"
 
     # La estacion tiene que existir y estar activada
     row = db.execute("SELECT status FROM stations WHERE id = ?", (ws_id,)).fetchone()
     if row is None:
-        kafka_utils.notify(reply, request_id, ws_id, "DENEGADA", "Estacion no registrada")
+        reason = f"WS {ws_id} no disponible. Estacion no registrada."
+        database.write_audit_log(db, origin, source_ip, "IRRIGATION_DENIED", reason)
+        db.commit()
+        kafka_utils.notify(reply, request_id, ws_id, "DENEGADA", reason)
         return
     if row[0] != "ACTIVADA":
         # En cualquier otro estado no se puede regar
-        kafka_utils.notify(reply, request_id, ws_id, "DENEGADA", f"Estacion no disponible ({row[0]})")
+        if row[0] == "FUERA_DE_SERVICIO":
+            reason = f"WS {ws_id} no disponible. WS fuera de servicio."
+        else:
+            reason = f"WS {ws_id} no disponible ({row[0]})."
+        database.write_audit_log(db, origin, source_ip, "IRRIGATION_DENIED", reason)
+        db.commit()
+        kafka_utils.notify(reply, request_id, ws_id, "DENEGADA", reason)
         return
 
     # Doble comprobacion por si hay una alerta climatica activa en BD
@@ -75,10 +86,10 @@ def handle_irrigation_request(msg, db):
         (ws_id,)
     ).fetchone()
     if weather_alert:
-        kafka_utils.notify(
-            reply, request_id, ws_id, "DENEGADA",
-            f"Alerta climatica activa ({weather_alert[0]} en {weather_alert[1]})"
-        )
+        reason = f"WS {ws_id} no disponible. Alerta climatica activa ({weather_alert[0]} en {weather_alert[1]})."
+        database.write_audit_log(db, origin, source_ip, "IRRIGATION_DENIED", reason)
+        db.commit()
+        kafka_utils.notify(reply, request_id, ws_id, "DENEGADA", reason)
         return
 
 
@@ -88,7 +99,10 @@ def handle_irrigation_request(msg, db):
         (ws_id,)
     ).fetchone()
     if busy:
-        kafka_utils.notify(reply, request_id, ws_id, "DENEGADA", "Estacion con un riego en curso")
+        reason = f"WS {ws_id} no disponible. Estacion con un riego en curso."
+        database.write_audit_log(db, origin, source_ip, "IRRIGATION_DENIED", reason)
+        db.commit()
+        kafka_utils.notify(reply, request_id, ws_id, "DENEGADA", reason)
         return
 
 
@@ -101,7 +115,7 @@ def handle_irrigation_request(msg, db):
     database.write_audit_log(
         db,
         origin,
-        "KAFKA",
+        source_ip,
         "IRRIGATION_REQUEST",
         f"Riego {request_id[:8]} solicitado en {ws_id} ({duration_s}s)"
     )

@@ -194,7 +194,7 @@ def handle_fault(conn, addr, args, db, authed_ws_id):
 ## DESCONEXION
 
 # Se llama cuando se cierra el socket de una estacion autenticada: pasa a DESCONECTADA y aborta riegos
-def on_ws_disconnect(ws_id, conn, db):
+def on_ws_disconnect(ws_id, conn, db, client_ip="unknown"):
     # Si el Monitor ya se reconecto por otro socket (o fue revocado/dado de baja), esta conexion ya no es la vigente
     with active_ws_lock:
         if active_ws.get(ws_id) is not conn:
@@ -212,6 +212,13 @@ def on_ws_disconnect(ws_id, conn, db):
             "SELECT id_solicitud, ws_id, solicitante, creado_ts FROM riegos WHERE ws_id = ? AND estado = 'EN_CURSO'",
             (ws_id,),
         ).fetchall()
+        database.write_audit_log(
+            db,
+            ws_id,
+            client_ip,
+            "WS_DISCONNECTED",
+            f"Conexion TLS cerrada con {ws_id}; pasa a DESCONECTADA",
+        )
         db.commit()
 
     print(f"[WS] {ws_id} desconectada")
@@ -300,7 +307,7 @@ def handle_client(raw_conn, addr, tls_context):
         print(f"Closing connection {addr}")
         if ws_id:
             try:
-                on_ws_disconnect(ws_id, conn, db)
+                on_ws_disconnect(ws_id, conn, db, client_ip=client_ip)
             except Exception:
                 traceback.print_exc()
         db.close()

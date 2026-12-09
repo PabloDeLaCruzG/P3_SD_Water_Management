@@ -94,6 +94,7 @@ class WeatherOffice:
         self.cache = {}
         self.last_error = {}              # ciudad -> ultimo error mostrado, para no repetirlo cada 4 s
         self.retry_at = {}                # ciudad -> instante antes del cual no se vuelve a pedir tras un fallo
+        self.owm_error_reported = False   # True si ya se aviso a API_Central de fallo de acceso a OpenWeather
         self.lock = threading.RLock()     # protege stations y cache entre el hilo del bucle y el menu
         self.http = requests.Session()    # reutiliza la conexion TCP entre llamadas
         self.stop_event = threading.Event()
@@ -244,11 +245,19 @@ class WeatherOffice:
             self.retry_at[city] = time.time() + ERROR_RETRY_S
             if self.last_error.get(city) != str(e):
                 self.last_error[city] = str(e)
-                print(f"[WM_W] Error consultando {city}: {e}")
+                print(f"[WM_W] Imposible acceder al clima. Conexión con OpenWeather no disponible. ({city}: {e})")
+            # Los fallos de acceso/servicio (no una ciudad mal escrita 404) se notifican a API_Central/Front
+            if not str(e).startswith("ciudad no encontrada:") and not self.owm_error_reported:
+                if self.report_weather_error(True, city=city, detail=str(e)):
+                    self.owm_error_reported = True
             return cached    # puede ser None si nunca se obtuvo un dato
 
         self.last_error.pop(city, None)
         self.retry_at.pop(city, None)
+        if self.owm_error_reported:
+            if self.report_weather_error(False, city=city):
+                self.owm_error_reported = False
+                print("[WM_W] Conexion con OpenWeather restaurada.")
         with self.lock:
             self.cache[city] = fresh
         return fresh
@@ -306,6 +315,20 @@ class WeatherOffice:
         elif self.last_error.get("__clima__") != problem:
             self.last_error["__clima__"] = problem
             print(f"[WM_W] No se pudo enviar el clima de {ws_id} a API_Central ({problem}), se reintentara")
+
+    def report_weather_error(self, active, city="", detail=""):
+        # Avisa a API_Central (y por ella a Central y Front) de fallo o recuperacion de OpenWeather
+        if self.dry_run or not self.api_central:
+            return True
+        try:
+            r = self.http.post(
+                f"{self.api_central}/api/clima-error",
+                timeout=HTTP_TIMEOUT_S,
+                json={"activo": active, "ciudad": city, "detalle": detail},
+            )
+            return r.status_code < 300
+        except requests.RequestException:
+            return False
 
     ##################################################################
     ## BUCLE PRINCIPAL
