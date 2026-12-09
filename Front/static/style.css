@@ -1,0 +1,33 @@
+:root {
+  --bg: #f4f6f8; --card: #ffffff; --text: #1d2733; --muted: #66727f; --line: #e1e6eb;
+  --ok: #1a7f4b; --bad: #b3261e; --blue: #1763b8; --warn-bg: #fdecea;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #11161c; --card: #1a2129; --text: #e6ebf0; --muted: #93a0ad; --line: #2a343e;
+          --ok: #4cc38a; --bad: #f2736b; --blue: #6aa9ee; --warn-bg: #3a1d1b; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 1rem; background: var(--bg); color: var(--text);
+       font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .5rem; margin-bottom: 1rem; }
+h1 { font-size: 1.4rem; margin: 0; }
+h2 { font-size: 1rem; margin: 0 0 .6rem; }
+.meta, .sub { color: var(--muted); font-size: .8rem; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 1rem; margin-bottom: 1rem; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 1rem; }
+.cols section { margin-bottom: 0; }
+.cols + section, section + .cols { margin-top: 1rem; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; font-size: .8rem; text-transform: uppercase; letter-spacing: .03em; }
+tr:last-child td { border-bottom: 0; }
+.vacio { color: var(--muted); text-align: center; font-style: italic; }
+.ok { color: var(--ok); } .no { color: var(--bad); }
+.badge { display: inline-block; padding: .1rem .55rem; border-radius: 999px; font-size: .78rem; font-weight: 600;
+         background: var(--line); color: var(--text); }
+.estado-activada, .estado-finalizado { background: var(--ok); color: #fff; }
+.estado-regando, .estado-en_curso, .estado-pendiente { background: var(--blue); color: #fff; }
+.estado-fuera_de_servicio, .estado-abortado, .alerta { background: var(--bad); color: #fff; }
+.aviso { background: var(--warn-bg); border-color: var(--bad); }
+.aviso ul { margin: .3rem 0 0; padding-left: 1.2rem; }

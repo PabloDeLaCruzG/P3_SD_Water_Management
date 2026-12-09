@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="refresh" content="{{ refresh }}">
+  <title>Water Management - Central</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header>
+    <h1>Water Management &middot; Central</h1>
+    <span class="meta">Actualizado {{ ahora }} &middot; cada {{ refresh }} s</span>
+  </header>
+
+  {% if errores %}
+  <section class="aviso">
+    <strong>Problemas al consultar API_Central ({{ api_url }}):</strong>
+    <ul>{% for e in errores %}<li>{{ e }}</li>{% endfor %}</ul>
+  </section>
+  {% endif %}
+
+  <section>
+    <h2>Estaciones de riego</h2>
+    <div class="scroll">
+    <table>
+      <thead><tr>
+        <th>ID</th><th>Ubicaci&oacute;n</th><th>Estado</th><th>Registro</th><th>Clave</th>
+        <th>Riego</th><th>Clima</th>
+      </tr></thead>
+      <tbody>
+      {% for e in estaciones %}
+        <tr>
+          <td><strong>{{ e.id }}</strong></td>
+          <td>{{ e.ubicacion }}</td>
+          <td>
+            <span class="badge estado-{{ e.estado|lower }}">{{ e.estado }}</span>
+            {% if e.motivo_bloqueo %}<div class="sub">{{ e.motivo_bloqueo }}</div>{% endif %}
+          </td>
+          <td>{% if e.registrada %}<span class="ok">registrada</span><div class="sub">{{ e.registrada_ts|hora }}</div>
+              {% if e.token_caduca_ts %}{% if e.token_caduca_ts < ahora_ts %}<div class="sub no">token caducado</div>
+              {% else %}<div class="sub">token hasta {{ e.token_caduca_ts|hora }}</div>{% endif %}{% endif %}
+              {% else %}<span class="no">sin registrar</span>{% endif %}</td>
+          <td>{% if e.tiene_clave %}<span class="ok">autenticada</span>{% else %}<span class="no">sin clave</span>{% endif %}</td>
+          <td>{% if e.telemetria %}{{ '%.1f'|format(e.telemetria.caudal_lpm) }} L/min<div class="sub">{{ '%.1f'|format(e.telemetria.volumen_l) }} L</div>{% else %}-{% endif %}</td>
+          <td>{% if e.alerta_clima %}<span class="badge alerta">{{ e.alerta_clima.motivo }}</span>
+              {% else %}<span class="ok">favorable</span>{% endif %}
+              {% if e.clima %}<div class="sub">{{ e.clima.ciudad }} &middot; {{ '%.1f'|format(e.clima.temp) }} &deg;C{% if e.clima.condicion %} &middot; {{ e.clima.condicion }}{% endif %}</div>
+              <div class="sub">dato de hace {{ (ahora_ts - e.clima.ts)|int }} s</div>
+              {% elif e.alerta_clima %}<div class="sub">{{ e.alerta_clima.ciudad }} &middot; {{ '%.1f'|format(e.alerta_clima.temp) }} &deg;C</div>
+              {% else %}<div class="sub">sin datos de WM_W</div>{% endif %}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="7" class="vacio">No hay estaciones registradas</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  </section>
+
+  <div class="cols">
+    <section>
+      <h2>Operarios (FO)</h2>
+      <div class="scroll"><table>
+        <thead><tr><th>ID</th><th>Riegos</th><th>En curso</th><th>&Uacute;ltima actividad</th></tr></thead>
+        <tbody>
+        {% for o in operarios %}
+          <tr><td><strong>{{ o.id }}</strong></td><td>{{ o.riegos_totales }}</td><td>{{ o.riegos_en_curso }}</td><td>{{ o.ultima_actividad|hora }}</td></tr>
+        {% else %}<tr><td colspan="4" class="vacio">Ning&uacute;n operario ha pedido riegos</td></tr>{% endfor %}
+        </tbody>
+      </table></div>
+    </section>
+
+    <section>
+      <h2>Alertas clim&aacute;ticas activas</h2>
+      <div class="scroll"><table>
+        <thead><tr><th>Estaci&oacute;n</th><th>Ciudad</th><th>Motivo</th><th>Temp.</th><th>Desde</th></tr></thead>
+        <tbody>
+        {% for a in alertas %}
+          <tr><td><strong>{{ a.ws_id }}</strong></td><td>{{ a.ciudad }}</td><td><span class="badge alerta">{{ a.motivo }}</span></td>
+              <td>{{ '%.1f'|format(a.temp) }} &deg;C</td><td>{{ a.ts|hora }}</td></tr>
+        {% else %}<tr><td colspan="5" class="vacio">Clima favorable en todas las estaciones</td></tr>{% endfor %}
+        </tbody>
+      </table></div>
+    </section>
+  </div>
+
+  <section>
+    <h2>Riegos recientes</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Solicitud</th><th>Estaci&oacute;n</th><th>Solicitante</th><th>Duraci&oacute;n</th><th>Estado</th><th>Creado</th></tr></thead>
+      <tbody>
+      {% for r in riegos %}
+        <tr><td>{{ r.id_solicitud }}</td><td>{{ r.ws_id }}</td><td>{{ r.solicitante }}</td><td>{{ r.duracion_s }} s</td>
+            <td><span class="badge estado-{{ r.estado|lower }}">{{ r.estado }}</span></td><td>{{ r.creado_ts|hora }}</td></tr>
+      {% else %}<tr><td colspan="6" class="vacio">Sin riegos todav&iacute;a</td></tr>{% endfor %}
+      </tbody>
+    </table></div>
+  </section>
+
+  <div class="cols">
+    <section>
+      <h2>Mensajes de WM_W</h2>
+      <div class="scroll"><table>
+        <thead><tr><th>Hora (UTC)</th><th>Estaci&oacute;n</th><th>Evento</th><th>Detalle</th></tr></thead>
+        <tbody>
+        {% for l in logs_wm_w %}
+          <tr><td>{{ l.ts|iso }}</td><td>{{ l.actor }}</td><td>{{ l.action }}</td><td>{{ l.details }}</td></tr>
+        {% else %}<tr><td colspan="4" class="vacio">WM_W no ha enviado avisos</td></tr>{% endfor %}
+        </tbody>
+      </table></div>
+    </section>
+
+    <section>
+      <h2>Auditor&iacute;a reciente</h2>
+      <div class="scroll"><table>
+        <thead><tr><th>Hora (UTC)</th><th>Qui&eacute;n</th><th>Acci&oacute;n</th><th>Detalle</th></tr></thead>
+        <tbody>
+        {% for l in auditoria %}
+          <tr><td>{{ l.ts|iso }}</td><td>{{ l.actor }}<div class="sub">{{ l.source_ip }}</div></td><td>{{ l.action }}</td><td>{{ l.details }}</td></tr>
+        {% else %}<tr><td colspan="4" class="vacio">Sin eventos registrados</td></tr>{% endfor %}
+        </tbody>
+      </table></div>
+    </section>
+  </div>
+  <section>
+    <h2>Errores e incidencias</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Hora (UTC)</th><th>Qui&eacute;n</th><th>Acci&oacute;n</th><th>Detalle</th></tr></thead>
+      <tbody>
+      {% for l in errores_log %}
+        <tr><td>{{ l.ts|iso }}</td><td>{{ l.actor }}<div class="sub">{{ l.source_ip }}</div></td><td><span class="badge alerta">{{ l.action }}</span></td><td>{{ l.details }}</td></tr>
+      {% else %}<tr><td colspan="4" class="vacio">Sin errores ni incidencias</td></tr>{% endfor %}
+      </tbody>
+    </table></div>
+  </section>
+</body>
+</html>

@@ -11,6 +11,8 @@
 #   GET    /api/alertas                     alertas climaticas activas
 #   GET    /api/operarios                   operarios (FO) vistos, deducidos de los riegos
 #   GET    /api/riegos?estado=&ws_id=&limit=   riegos
+#   PUT    /api/ws/<ws_id>/clima            WM_W: ultimo clima consultado de la estacion (informativo, para el Front)
+#   GET    /api/logs?actor=&accion=&prefijo=&limit=   eventos de auditoria (audit_logs), mas recientes primero
 #
 # Variables de entorno:
 #   DB_FILE              ruta de la BD (por defecto wm_central.db, igual que la Central)
@@ -68,6 +70,16 @@ def init_db():
                     ts INTEGER NOT NULL
                 )
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS clima_actual (
+                    ws_id TEXT PRIMARY KEY,
+                    ciudad TEXT NOT NULL,
+                    temp REAL NOT NULL,
+                    condicion TEXT,
+                    motivo TEXT,
+                    ts INTEGER NOT NULL
+                )
+            """)
             conn.commit()
             return
         except sqlite3.OperationalError as exc:
@@ -108,25 +120,30 @@ def health():
     return jsonify(ok=True, ts=int(time.time()))
 
 
+# token_hash y aes_key son secretos: la API solo dice si existen, nunca los devuelve
+STATION_SQL = """
+    SELECT s.id, s.ubicacion, s.status, s.block_reason, s.registered_at, s.token_expires_at,
+           (s.token_hash IS NOT NULL) AS tiene_token,
+           (s.aes_key IS NOT NULL) AS tiene_clave,
+           a.ciudad AS alerta_ciudad, a.motivo AS alerta_motivo, a.temp AS alerta_temp, a.ts AS alerta_ts,
+           c.ciudad AS clima_ciudad, c.temp AS clima_temp, c.condicion AS clima_condicion, c.ts AS clima_ts,
+           t.caudal_lpm, t.volumen_l, t.ts AS tel_ts
+    FROM stations s
+    LEFT JOIN alertas_clima a ON a.ws_id = s.id
+    LEFT JOIN clima_actual c ON c.ws_id = s.id
+    LEFT JOIN telemetry_latest t ON t.ws_id = s.id
+"""
+
+
 @app.get("/api/ws")
 def list_ws():
-    rows = get_db().execute("""
-        SELECT s.id, s.ubicacion, s.status,
-               a.ciudad AS alerta_ciudad, a.motivo AS alerta_motivo, a.temp AS alerta_temp, a.ts AS alerta_ts
-        FROM stations s LEFT JOIN alertas_clima a ON a.ws_id = s.id
-        ORDER BY s.id
-    """).fetchall()
+    rows = get_db().execute(STATION_SQL + " ORDER BY s.id").fetchall()
     return jsonify(estaciones=[_station_json(r) for r in rows])
 
 
 @app.get("/api/ws/<ws_id>")
 def get_ws(ws_id):
-    row = get_db().execute("""
-        SELECT s.id, s.ubicacion, s.status,
-               a.ciudad AS alerta_ciudad, a.motivo AS alerta_motivo, a.temp AS alerta_temp, a.ts AS alerta_ts
-        FROM stations s LEFT JOIN alertas_clima a ON a.ws_id = s.id
-        WHERE s.id = ?
-    """, (ws_id,)).fetchone()
+    row = get_db().execute(STATION_SQL + " WHERE s.id = ?", (ws_id,)).fetchone()
     if row is None:
         return jsonify(error="estacion no encontrada"), 404
     return jsonify(_station_json(row))
@@ -137,7 +154,18 @@ def _station_json(r):
     if r["alerta_motivo"]:
         alerta = {"ciudad": r["alerta_ciudad"], "motivo": r["alerta_motivo"],
                   "temp": r["alerta_temp"], "ts": r["alerta_ts"]}
-    return {"id": r["id"], "ubicacion": r["ubicacion"], "estado": r["status"], "alerta_clima": alerta}
+    clima = None
+    if r["clima_temp"] is not None:
+        clima = {"ciudad": r["clima_ciudad"], "temp": r["clima_temp"],
+                 "condicion": r["clima_condicion"], "ts": r["clima_ts"]}
+    telemetria = None
+    if r["caudal_lpm"] is not None:
+        telemetria = {"caudal_lpm": r["caudal_lpm"], "volumen_l": r["volumen_l"], "ts": r["tel_ts"]}
+    return {"id": r["id"], "ubicacion": r["ubicacion"], "estado": r["status"],
+            "registrada": bool(r["tiene_token"]), "registrada_ts": r["registered_at"],
+            "token_caduca_ts": r["token_expires_at"], "tiene_clave": bool(r["tiene_clave"]),
+            "motivo_bloqueo": r["block_reason"], "telemetria": telemetria,
+            "clima": clima, "alerta_clima": alerta}
 
 
 @app.put("/api/ws/<ws_id>/alerta-clima")
@@ -181,11 +209,68 @@ def delete_alerta(ws_id):
     return jsonify(ok=True, ws_id=ws_id, cancelada=cancelled, central_notificada=notified)
 
 
+@app.put("/api/ws/<ws_id>/clima")
+def put_clima(ws_id):
+    # Clima actual de la estacion (WM_W lo envia tras cada consulta real a OpenWeather). Es solo informativo:
+    # las alertas que bloquean la estacion van por /alerta-clima
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify(error="se esperaba un JSON"), 400
+    ciudad, temp, condicion = body.get("ciudad"), body.get("temp"), body.get("condicion")
+    motivo, ts = body.get("motivo"), body.get("ts")
+    if not isinstance(ciudad, str) or not ciudad.strip():
+        return jsonify(error="'ciudad' obligatoria"), 400
+    if isinstance(temp, bool) or not isinstance(temp, (int, float)):
+        return jsonify(error="'temp' debe ser numerica"), 400
+    if motivo is not None and motivo not in MOTIVOS_VALIDOS:
+        return jsonify(error=f"'motivo' debe ser null o uno de {sorted(MOTIVOS_VALIDOS)}"), 400
+    if not isinstance(condicion, str):
+        condicion = None
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+        ts = time.time()
+
+    db = get_db()
+    db.execute("""
+        INSERT INTO clima_actual (ws_id, ciudad, temp, condicion, motivo, ts) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(ws_id) DO UPDATE SET ciudad=excluded.ciudad, temp=excluded.temp,
+                                         condicion=excluded.condicion, motivo=excluded.motivo, ts=excluded.ts
+    """, (ws_id, ciudad.strip(), float(temp), (condicion or "")[:80] or None, motivo, int(ts)))
+    db.commit()
+    return jsonify(ok=True, ws_id=ws_id)
+
+
 @app.get("/api/alertas")
 def list_alertas():
     rows = get_db().execute(
         "SELECT ws_id, ciudad, motivo, temp, ts FROM alertas_clima ORDER BY ts DESC").fetchall()
     return jsonify(alertas=[dict(r) for r in rows])
+
+
+@app.get("/api/logs")
+def list_logs():
+    # Filtros: actor y accion exactos, y prefijo (p. ej. WEATHER devuelve WEATHER_ALERT, WEATHER_CLEAR...)
+    where, params = [], []
+    if request.args.get("actor"):
+        where.append("actor = ?")
+        params.append(request.args["actor"])
+    if request.args.get("accion"):
+        where.append("action = ?")
+        params.append(request.args["accion"].upper())
+    if request.args.get("prefijo"):
+        prefix = request.args["prefijo"].upper()
+        where.append("substr(action, 1, ?) = ?")
+        params.extend([len(prefix), prefix])
+    try:
+        limit = max(1, min(int(request.args.get("limit", 50)), 500))
+    except ValueError:
+        return jsonify(error="'limit' debe ser un entero"), 400
+
+    sql = "SELECT id, ts, actor, source_ip, action, details FROM audit_logs"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY id DESC LIMIT ?"
+    rows = get_db().execute(sql, (*params, limit)).fetchall()
+    return jsonify(logs=[dict(r) for r in rows])
 
 
 @app.get("/api/operarios")

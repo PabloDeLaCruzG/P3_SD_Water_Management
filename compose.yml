@@ -84,5 +84,18 @@ services:
       - wm_data:/data
     restart: unless-stopped
 
+  front:
+    build:
+      context: .
+      dockerfile: Front/Dockerfile
+    container_name: front
+    depends_on:
+      - api_central
+    ports:
+      - "${FRONT_PORT:-8000}:8000"
+    environment:
+      API_CENTRAL_URL: http://api_central:5000
+    restart: unless-stopped
+
 volumes:
   wm_data:

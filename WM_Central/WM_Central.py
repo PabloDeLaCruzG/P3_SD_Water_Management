@@ -11,6 +11,7 @@ from WM_Central.central import kafka_utils
 from WM_Central.central import panel
 from WM_Central.central import socket_server
 from WM_Central.central import stations_feed
+from WM_Central.central import weather_sync
 
 
 # Lee los argumentos de consola y los valida
@@ -59,6 +60,8 @@ if __name__ == "__main__":
     threading.Thread(target=panel.run_panel, daemon=True).start()
     threading.Thread(target=stations_feed.run_feed, daemon=True).start()
     threading.Thread(target=internal_api.run_internal_api, daemon=True).start()
+    # Reconcilia alertas_clima con el estado de las estaciones (por si se pierde algun aviso de API_Central)
+    threading.Thread(target=weather_sync.run_sync_loop, daemon=True).start()
 
     # Kafka: productor y hilo consumidor en segundo plano
     kafka_utils.init_producer(args.broker)
