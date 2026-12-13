@@ -4,7 +4,13 @@
 
 "Si WM_Central, WM_Registry y API_Central van en contenedores distintos pero comparten el mismo archivo wm_central.db en un volumen Docker, no nos va a saltar database is locked? Como configuramos SQLite WAL y Gunicorn para que no pete?"
 
+"Cómo puedo hacer que la API KEY de OpenWeather la pille de una variable de entorno para asi evitar subirla a GitHub?"
+
+"Para conseguir que la base de datos se actualice sin dividirla cómo podria hacerlo?"
+
 "Como tendria que ser el script certs/gen_cert.py en Python con cryptography para generar un certificado autofirmado que funcione bien con la IP publica de AWS y sin poner verify=False en requests ni en ssl? Me suena que OpenSSL 3 en Python 3.12 es bastante estricto con el SAN y las extensiones"
+
+"Explicame como funcionan los API REST y cómo podría implementarlo en el código con python"
 
 "Ayudame a montar WM_Registry con Flask sobre HTTPS en el puerto 5001 (alta, baja, consulta, actualizar ubicacion y verificar token). Que sea seguro: tokens randoms, guardar solo el hash en SQLite, caducidad configurable con TOKEN_TTL_S y que nadie pueda sobrescribir una WS ya registrada"
 
@@ -35,5 +41,7 @@
 "En la prueba de resiliencia, despues de revocar claves con Restaurar claves y re-autenticar WS-01 con la opcion 5, el Front me la muestra ACTIVADA pero al pedir un riego dice Estacion fuera de servicio. Mira que ha pasado"
 
 "Una cosa, los comandos de docker run en Windows en el laboratorio son bastante largos. Como harias un script pequeño (lab.ps1 / lab.sh) para lanzar monitores, engines, FO y WM_W rapido en la defensa sin equivocarnos?"
+
+"Explicame como funciona Postman y dime como podría hacer las pruebas en el para ver el correcto funcionamiento del API REST"
 
 "Ayudame a completar y arreglar la memoria en Google Docs manteniendo Arial, color negro y los mismos encabezados, y generar y insertar el diagrama de arquitectura, y dejar preparado el README.md"
