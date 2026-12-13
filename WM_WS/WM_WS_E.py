@@ -72,13 +72,15 @@ def get_aes_key():
 
 # Actualiza la clave AES-256 al recibirla del Monitor (o la borra con CLEAR tras revocacion)
 def set_aes_key(new_key):
-    global aes_key, saved_aes_key, key_corrupted, crypto_error_active
+    global aes_key, saved_aes_key, key_corrupted, crypto_error_active, blocked
     with key_lock:
         aes_key = new_key
         saved_aes_key = None
         key_corrupted = False
         if new_key:
             crypto_error_active = False
+            # Al recibir nueva clave tras re-autenticar se limpia el bloqueo local de una revocacion previa
+            blocked = False
 
 
 # Alterna entre clave real y clave falsa aleatoria para demostrar la prueba de la Guia de correccion

@@ -12,4 +12,7 @@ certs/*.key
 .token_*
 
 .env
+.env.lab
+scripts/.env.lab
+tokens/
 ciudades.txt
